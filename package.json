@@ -1,0 +1,1 @@
+{"description":"LoadLens — Hevy Labs entry: balance, plateaus, approved next-session prescription","engines":{"node":">=18"},"name":"loadlens","private":true,"scripts":{"start":"node server.js"},"version":"0.1.0"}

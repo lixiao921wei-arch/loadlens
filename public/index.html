@@ -1,0 +1,60 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LoadLens — balance, plateaus, next session</title>
+<style>
+:root{--bg:#0e1116;--card:#171c24;--ink:#e8edf4;--mut:#93a1b3;--acc:#ffb020;--bad:#ff6b6b;--good:#3ddc97;--line:#262e3a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+.wrap{max-width:960px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:34px;margin:0}h1 span{color:var(--acc)}.sub{color:var(--mut);margin:6px 0 20px}
+.btn{background:var(--acc);color:#141414;border:0;border-radius:10px;padding:11px 18px;font-weight:700;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;margin:14px 0}
+.card h2{margin:0 0 12px;font-size:19px}.mut{color:var(--mut);font-size:14px}
+.bar{display:grid;grid-template-columns:110px 1fr 130px;gap:10px;align-items:center;margin:7px 0;font-size:14px}
+.track{height:12px;background:#232a35;border-radius:6px;position:relative}
+.fill{height:100%;border-radius:6px;background:var(--good)}.fill.under{background:var(--bad)}.fill.over{background:var(--acc)}
+.tick{position:absolute;top:-3px;bottom:-3px;width:2px;background:#fff8}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}
+.pill{padding:2px 9px;border-radius:99px;font-size:12px;font-weight:700}
+.plateau{background:#4a2323;color:#ffb3b3}.progressing{background:#173d2c;color:#8ff0c4}.steady{background:#2a3140;color:#c4cfdd}
+.headline{font-size:21px;font-weight:800}.why{color:var(--mut);font-size:14px;margin:2px 0 10px}
+.spark{font-family:ui-monospace,monospace;color:var(--acc);letter-spacing:1px}
+</style></head><body><div class="wrap">
+<h1>Load<span>Lens</span></h1>
+<p class="sub">Your Hevy log, read back to you: muscle balance, plateaus, and a next-session prescription you approve before it's written.</p>
+<button class="btn" onclick="location='/auth/login'">Connect Hevy</button>
+<button class="btn ghost" onclick="load('/api/demo')">Try the demo</button>
+<span class="mut" id="who"></span>
+<div id="out"></div>
+<p class="mut">Read-only until you approve. We never train AI models on your data. Suggestions are not medical advice.</p>
+</div><script>
+const spark=s=>{const lo=Math.min(...s),hi=Math.max(...s),b='▁▂▃▄▅▆▇█';
+ return s.map(v=>b[Math.round((v-lo)/Math.max(1,hi-lo)*7)]).join('')};
+async function load(path){
+ const r=await fetch(path),d=await r.json();
+ if(!r.ok){document.getElementById('out').innerHTML=`<div class="card">${d.error||'Failed'}</div>`;return}
+ document.getElementById('who').textContent=` ${d.demo?'Demo data':'Connected as @'+d.username} · ${d.workoutCount} workouts analysed`;
+ const bal=d.balance.map(b=>`<div class="bar"><span>${b.muscle}</span>
+  <div class="track"><div class="fill ${b.status}" style="width:${Math.min(100,b.ratio*50)}%"></div><div class="tick" style="left:50%"></div></div>
+  <span>${b.setsPerWeek}/${b.target} sets/wk · ${b.status}</span></div>`).join('');
+ const pla=d.plateaus.map(p=>`<tr><td>${p.exercise}</td><td class="spark">${spark(p.series)}</td>
+  <td>${p.recentE1rm} kg e1RM</td><td>${p.changePct??'—'}%</td>
+  <td><span class="pill ${p.status}">${p.status}</span></td></tr>`).join('');
+ const items=d.prescription.items.map(i=>`<div><b>${i.exercise||i.muscle}</b> — ${i.sets} × ${i.repRange}${i.suggestedWeightKg?` @ ${i.suggestedWeightKg} kg`:''}<div class="why">${i.why}</div></div>`).join('');
+ document.getElementById('out').innerHTML=`
+ <div class="card"><h2>Muscle balance <span class="mut">(hard sets/week, last 4 weeks; white tick = reference)</span></h2>${bal}</div>
+ <div class="card"><h2>Plateau radar <span class="mut">(estimated 1RM, last 12 sessions vs previous 6)</span></h2>
+ <table><tr><th>Exercise</th><th>Trend</th><th>Now</th><th>Change</th><th>Status</th></tr>${pla}</table></div>
+ <div class="card"><h2>Load</h2><p>Weekly volume (kg): ${d.load.weeklyVolumeKg.join(' · ')}</p>
+ <p class="mut">Acute:chronic ratio ${d.load.acuteChronicRatio??'—'}. ${d.load.note}</p></div>
+ <div class="card"><div class="headline">${d.prescription.headline}</div>${items}
+ <p class="mut">${d.prescription.disclaimer}</p>
+ <button class="btn" onclick="approve()">Approve &amp; write to Hevy routine</button>
+ <span class="mut" id="appr"></span></div>`;
+}
+async function approve(){
+ const el=document.getElementById('appr');
+ el.textContent=' Connect Hevy first — nothing is written without your approval.';
+}
+load('/api/insights').then(()=>{if(!document.querySelector('.card .bar'))load('/api/demo')});
+</script></body></html>
