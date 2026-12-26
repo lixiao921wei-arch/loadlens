@@ -30,7 +30,7 @@ function plateauReport(workouts, minSessions = 6) {
     for (const ex of w.exercises || []) {
       const best = Math.max(0, ...(ex.sets || []).map(s => e1rm(s.weight_kg || 0, s.reps || 0)));
       if (!best) continue;
-      (byEx[ex.title] ||= []).push({ date: w.start_time, e1rm: +best.toFixed(1),
+      (byEx[ex.title] ||= []).push({ date: w.start_time, templateId: ex.exercise_template_id, e1rm: +best.toFixed(1),
         topWeight: Math.max(...ex.sets.map(s => s.weight_kg || 0)) });
     }
   }
@@ -40,7 +40,7 @@ function plateauReport(workouts, minSessions = 6) {
     const changePct = earlier.length ? +(((avg(recent) - avg(earlier)) / avg(earlier)) * 100).toFixed(1) : null;
     const lastDate = new Date(s[s.length - 1].date);
     const daysSince = Math.floor((Date.now() - lastDate) / 864e5);
-    return { exercise, sessions: s.length, bestE1rm: Math.max(...s.map(x => x.e1rm)),
+    return { exercise, exerciseTemplateId: s[s.length - 1].templateId || null, sessions: s.length, bestE1rm: Math.max(...s.map(x => x.e1rm)),
       recentE1rm: recent[recent.length - 1].e1rm, changePct, daysSince,
       status: daysSince > 21 ? 'not-trained-recently'
         : changePct !== null && changePct < 1 ? 'plateau'
@@ -68,15 +68,30 @@ function loadTrend(workouts, weeks = 8, now = Date.now()) {
 
 // Next-session prescription: cover the two most under-trained muscles,
 // progress plateaued lifts by +1 rep target instead of load, deload if load spiked.
-function nextSession(balance, plateaus, load, lastTopWeights = {}) {
+function representativeExercise(muscle, workouts, templates) {
+  const counts = {};
+  for (const w of workouts || []) for (const ex of w.exercises || []) {
+    if (templates[ex.exercise_template_id]?.primary_muscle_group !== muscle) continue;
+    const k = ex.exercise_template_id;
+    counts[k] = counts[k] || { exercise: ex.title, exerciseTemplateId: k, n: 0 };
+    counts[k].n++;
+  }
+  const used = Object.values(counts).sort((a, b) => b.n - a.n)[0];
+  if (used) return used;
+  const entry = Object.entries(templates || {}).find(([, t]) => t.primary_muscle_group === muscle);
+  return entry ? { exercise: entry[1].title, exerciseTemplateId: entry[0] } : { exercise: null, exerciseTemplateId: null };
+}
+
+function nextSession(balance, plateaus, load, lastTopWeights = {}, workouts = [], templates = {}) {
   const under = balance.filter(b => b.status === 'under');
   const focus = (under.filter(b => b.setsPerWeek > 0).length ? under.filter(b => b.setsPerWeek > 0) : under).slice(0, 2);
   const deload = load.acuteChronicRatio !== null && load.acuteChronicRatio > 1.5;
   const items = [];
-  for (const f of focus) items.push({ muscle: f.muscle, sets: 3, repRange: '8-12',
-    why: `${f.muscle} averaged ${f.setsPerWeek} hard sets/week vs a ${f.target}-set reference (${Math.round(f.ratio * 100)}%).` });
+  for (const f of focus) { const rep = representativeExercise(f.muscle, workouts, templates);
+    items.push({ muscle: f.muscle, exercise: rep.exercise, exerciseTemplateId: rep.exerciseTemplateId, sets: 3, repRange: '8-12',
+    why: `${f.muscle} averaged ${f.setsPerWeek} hard sets/week vs a ${f.target}-set reference (${Math.round(f.ratio * 100)}%).` }); }
   for (const p of plateaus.filter(p => p.status === 'plateau').slice(0, 2))
-    items.push({ exercise: p.exercise, sets: 3, repRange: '6-8',
+    items.push({ exercise: p.exercise, exerciseTemplateId: p.exerciseTemplateId, sets: 3, repRange: '6-8',
       suggestedWeightKg: lastTopWeights[p.exercise] || null,
       why: `Estimated 1RM moved ${p.changePct}% across the last 12 sessions — hold load, chase +1 rep per set before adding weight.` });
   return { deloadSuggested: deload,
@@ -95,6 +110,31 @@ function analyze(workouts, templates) {
   for (const w of workouts) for (const ex of w.exercises || [])
     lastTop[ex.title] = Math.max(lastTop[ex.title] || 0, ...(ex.sets || []).map(s => s.weight_kg || 0));
   return { workoutCount: workouts.length, balance, plateaus, load,
-    prescription: nextSession(balance, plateaus, load, lastTop) };
+    prescription: nextSession(balance, plateaus, load, lastTop, workouts, templates) };
 }
 module.exports = { analyze, weeklySetsByMuscle, plateauReport, loadTrend, nextSession, e1rm };
+
+// Build the exact POST /v1/routines payload from a prescription.
+// Items without a real Hevy template id are dropped, never invented.
+function buildRoutine(prescription, title = 'LoadLens next session') {
+  const exercises = (prescription.items || [])
+    .filter(i => i.exerciseTemplateId)
+    .map(i => {
+      const [start, end] = String(i.repRange || '8-12').split('-').map(Number);
+      return {
+        exercise_template_id: i.exerciseTemplateId,
+        superset_id: null,
+        rest_seconds: 120,
+        notes: i.why || '',
+        sets: Array.from({ length: i.sets || 3 }, () => ({
+          type: 'normal',
+          weight_kg: i.suggestedWeightKg ?? null,
+          reps: null,
+          rep_range: { start: start || 8, end: end || start || 12 },
+        })),
+      };
+    });
+  return { title, notes: prescription.headline || '', exercises };
+}
+module.exports.buildRoutine = buildRoutine;
+module.exports.representativeExercise = representativeExercise;

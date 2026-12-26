@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { analyze } = require('./src/analysis');
+const { analyze, buildRoutine } = require('./src/analysis');
 const { TEMPLATES, mockWorkouts } = require('./src/mock');
 
 const PORT = process.env.PORT || 8787;
@@ -51,8 +51,8 @@ async function fetchAllWorkouts(token, maxPages = 30) {
 }
 async function fetchTemplates(token) {
   const map = {};
-  for (let page = 1; page <= 10; page++) {
-    const d = await hevyFetch(token, `/v1/exercise_templates?page=${page}&pageSize=100`);
+  for (let page = 1; page <= 100; page++) {
+    const d = await hevyFetch(token, `/v1/exercise_templates?page=${page}&pageSize=10`);
     for (const t of d.exercise_templates || [])
       map[t.id] = { title: t.title, primary_muscle_group: t.primary_muscle_group };
     if (page >= (d.page_count || 1)) break;
@@ -124,14 +124,17 @@ const server = http.createServer(async (req, res) => {
       // Write-back ONLY happens here, after explicit user approval in the UI.
       if (!session) return json(401, { error: 'Not connected.' });
       let body = ''; for await (const c of req) body += c;
-      const { title, exercises } = JSON.parse(body || '{}');
+      const parsed = JSON.parse(body || '{}');
+      const routine = parsed.prescription ? buildRoutine(parsed.prescription, parsed.title)
+        : { title: parsed.title, exercises: parsed.exercises };
+      const { title, exercises } = routine;
       if (!title || !Array.isArray(exercises) || !exercises.length)
-        return json(400, { error: 'title and exercises required.' });
+        return json(400, { error: 'No prescription item could be matched to a Hevy exercise.' });
       const token = await freshToken(session); persist();
       const r = await fetch('https://api.hevyapp.com/v1/routines', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ routine: { title, exercises } }) });
+        body: JSON.stringify({ routine }) });
       if (!r.ok) return json(502, { error: `Hevy routine create failed (${r.status}).` });
       return json(201, { ok: true, routine: await r.json() });
     }
