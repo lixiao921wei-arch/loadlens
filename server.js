@@ -9,9 +9,11 @@ const { analyze, buildRoutine } = require('./src/analysis');
 const { TEMPLATES, mockWorkouts } = require('./src/mock');
 
 const PORT = process.env.PORT || 8787;
-const CLIENT_ID = process.env.HEVY_CLIENT_ID || '';
-const CLIENT_SECRET = process.env.HEVY_CLIENT_SECRET || '';
-const BASE = (process.env.APP_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
+// Trim env values: a pasted secret/id with stray whitespace/newline makes
+// Hevy reject the client (invalid_client) even though it looks configured.
+const CLIENT_ID = (process.env.HEVY_CLIENT_ID || '').trim();
+const CLIENT_SECRET = (process.env.HEVY_CLIENT_SECRET || '').trim();
+const BASE = (process.env.APP_BASE_URL || `http://localhost:${PORT}`).trim().replace(/\/$/, '');
 // Stateless encrypted-cookie session: survives free-tier restarts/spin-downs.
 // Key derived from client secret (server env only). Tokens never reach the browser in plaintext.
 const KEY = crypto.createHash('sha256').update(CLIENT_SECRET || 'demo-only').digest();
@@ -63,7 +65,14 @@ async function tokenRequest(params) {
   const r = await fetch('https://hevy.com/api/token', {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ ...params, client_id: CLIENT_ID, client_secret: CLIENT_SECRET }) });
-  if (!r.ok) throw new Error(`Token endpoint ${r.status}`);
+  if (!r.ok) {
+    // Surface Hevy's error code (invalid_client / invalid_grant / ...) so a
+    // failure is diagnosable instead of a bare status. Never log secrets/code.
+    let detail = '';
+    try { const e = await r.json(); detail = [e.error, e.error_description].filter(Boolean).join(': '); } catch {}
+    console.error(`token exchange failed ${r.status} ${detail}`);
+    throw new Error(`Token endpoint ${r.status}${detail ? ' ' + detail : ''}`);
+  }
   return r.json();
 }
 async function freshToken(s) {
@@ -78,7 +87,8 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, BASE);
   const json = (code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
   try {
-    if (url.pathname === '/healthz') return json(200, { ok: true, oauth: !!CLIENT_ID });
+    if (url.pathname === '/healthz') return json(200, { ok: true, oauth: !!CLIENT_ID,
+      idLen: CLIENT_ID.length, secretLen: CLIENT_SECRET.length, base: BASE });
     if (url.pathname === '/privacy') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(fs.readFileSync(path.join(__dirname, 'public/privacy.html')));
@@ -101,8 +111,9 @@ const server = http.createServer(async (req, res) => {
       const { code, state, error } = Object.fromEntries(url.searchParams);
       if (error) return json(400, { error: `Hevy authorization declined (${error}).` });
       if (!checkState(state)) return json(400, { error: 'State mismatch or expired.' });
-      const d = await tokenRequest({ grant_type: 'authorization_code', code,
-        redirect_uri: `${BASE}/auth/callback` });
+      // Official Hevy token exchange sends grant_type/code/client_id/
+      // client_secret only — no redirect_uri (developers.hevy.com/authentication).
+      const d = await tokenRequest({ grant_type: 'authorization_code', code });
       const sealed = seal({ access: d.access_token, refresh: d.refresh_token,
         userId: d.user_id, username: d.username,
         expiresAt: Date.now() + d.expires_in * 1000 });
